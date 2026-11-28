@@ -19,7 +19,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 
 from custom_components.ac_infinity.client import ACInfinityClient, ACInfinityClientInvalidAuth, \
-    ACInfinityClientCannotConnect, ACInfinityClientRequestFailed
+    ACInfinityClientCannotConnect, ACInfinityClientRequestFailed, API_CODE_WRITE_REJECTED
 from .const import (
     AI_CONTROLLER_TYPES,
     DOMAIN,
@@ -796,6 +796,62 @@ class ACInfinityService:
         else:
             await self.__update_device_controls(device.controller.controller_id, device.device_port, key_values)
 
+    def _is_write_rejection(self, ex: Exception) -> bool:
+        """True when the error is the cloud answering a write with code 100001"""
+        return isinstance(ex, ACInfinityClientRequestFailed) and str(ex.code) == str(API_CODE_WRITE_REJECTED)
+
+    def _describe_device(self, controller_id: str | int, device_port: int) -> str:
+        """a readable name for a port, as "controller / device (port N)", for log lines"""
+        controller_name = self.get_controller_property(controller_id, ControllerPropertyKey.DEVICE_NAME)
+        device_name = self.get_device_property(controller_id, device_port, DevicePropertyKey.NAME)
+        return f"{controller_name or controller_id} / {device_name or 'device'} (port {device_port})"
+
+    @staticmethod
+    def _value_applied(current: dict[str, Any], key: str, written: Any) -> bool:
+        """True when a freshly read device state holds the written value for a key.
+
+        A control key is at the top of the response and an advanced setting is under devSetting,
+        as get_device_control and get_device_setting read them, so both places are searched.
+        """
+        sources = (current, current.get(DeviceControlKey.DEV_SETTING))
+        for source in sources:
+            if isinstance(source, dict) and source.get(key) is not None:
+                read = source[key]
+                return read == written or str(read) == str(written)
+        return False
+
+    async def _controller_applied_rejected_write(
+        self,
+        controller_id: str | int,
+        device_port: int,
+        key_values: dict[str, int],
+    ) -> bool:
+        """After the cloud rejected a write with code 100001, read the device state once, the same call
+        refresh() makes, and report whether the controller already holds every written value.
+
+        The cloud has answered every write with 100001 since 2026-11-27 while the controller applied it,
+        so the retries only repeated a write that had worked. A read that fails, or that does not show
+        the value, returns False and the caller keeps its normal retries.
+        """
+        try:
+            current = await self._client.get_device_mode_settings(controller_id, device_port)
+        except Exception as ex:  # best effort: any failure falls back to the retries
+            _LOGGER.debug("Could not read back after a rejected write (100001): %s", ex)
+            return False
+
+        if not isinstance(current, dict) or not all(
+            self._value_applied(current, key, value) for key, value in key_values.items()
+        ):
+            _LOGGER.debug("Write rejected (100001) and the read-back does not show it; retrying")
+            return False
+
+        _LOGGER.warning(
+            "AC Infinity %s, setting %s: cloud rejected the write (100001) but the controller applied it",
+            self._describe_device(controller_id, device_port),
+            ", ".join(f"{key}={value}" for key, value in key_values.items()),
+        )
+        return True
+
     async def __update_device_controls(
         self,
         controller_id: str | int,
@@ -811,6 +867,7 @@ class ACInfinityService:
         """
         async with self._update_lock:
             try_count = 0
+            rejection_checked = False
             while True:
                 try:
                     await self._client.update_device_controls(controller_id, device_port, key_values)
@@ -823,6 +880,10 @@ class ACInfinityService:
                     asyncio.TimeoutError
                 ) as ex:
 
+                    if not rejection_checked and self._is_write_rejection(ex):
+                        rejection_checked = True
+                        if await self._controller_applied_rejected_write(controller_id, device_port, key_values):
+                            return
                     if try_count < 4:
                         try_count += 1
                         _LOGGER.warning("Unable to update device controls. Retry attempt %s/4", str(try_count))
@@ -853,6 +914,7 @@ class ACInfinityService:
         """
         async with self._update_lock:
             try_count = 0
+            rejection_checked = False
             while True:
                 try:
                     await self._client.update_device_settings(controller_id, device_port, device_name, key_values)
@@ -864,6 +926,10 @@ class ACInfinityService:
                     aiohttp.ClientError,
                     asyncio.TimeoutError
                 ) as ex:
+                    if not rejection_checked and self._is_write_rejection(ex):
+                        rejection_checked = True
+                        if await self._controller_applied_rejected_write(controller_id, device_port, key_values):
+                            return
                     if try_count < 4:
                         try_count += 1
                         _LOGGER.warning("Unable to update advanced controller settings. Retry attempt %s/4", str(try_count))
@@ -893,6 +959,7 @@ class ACInfinityService:
         """
         async with self._update_lock:
             try_count = 0
+            rejection_checked = False
             while True:
                 try:
                     await self._client.update_ai_device_control_and_settings(controller_id, device_port, key_values)
@@ -905,6 +972,10 @@ class ACInfinityService:
                     asyncio.TimeoutError
                 ) as ex:
 
+                    if not rejection_checked and self._is_write_rejection(ex):
+                        rejection_checked = True
+                        if await self._controller_applied_rejected_write(controller_id, device_port, key_values):
+                            return
                     if try_count < 4:
                         try_count += 1
                         _LOGGER.warning("Unable to update ai device controls and settings. Retry attempt %s/4", str(try_count))
