@@ -15,6 +15,12 @@ PLATFORMS = [
 HOST = "https://www.acinfinityserver.com"
 
 DEFAULT_POLLING_INTERVAL = 10
+
+REFRESH_TIMEOUT_SECONDS = 30
+"""Budget for one whole refresh: login, the controller list, then two settings reads per port, each a
+separate cloud POST. The cloud sometimes needs more than 10 s for the lot, and every poll that ran over
+the old 10 s budget marked every entity unavailable (backlog 2810, 2026-12-10/11). The scan interval is
+untouched: Home Assistant schedules the next poll only after a refresh ends, so two never overlap."""
 ISSUE_URL = "https://github.com/dalinicus/homeassistant-acinfinity/issues/new?template=Blank+issue"
 
 class MdiIcon:

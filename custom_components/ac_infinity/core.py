@@ -24,6 +24,7 @@ from .const import (
     AI_CONTROLLER_TYPES,
     DOMAIN,
     MANUFACTURER,
+    REFRESH_TIMEOUT_SECONDS,
     ControllerPropertyKey,
     ControllerType,
     DeviceControlKey,
@@ -1029,11 +1030,15 @@ class ACInfinityDataUpdateCoordinator(DataUpdateCoordinator):
             return self.data
         _LOGGER.debug("Refreshing data from data update coordinator")
         try:
-            async with async_timeout.timeout(10):
+            async with async_timeout.timeout(REFRESH_TIMEOUT_SECONDS):
                 await self._ac_infinity.refresh()
                 return self._ac_infinity
         except Exception as e:
-            raise UpdateFailed from e
+            # A timeout carries no text of its own; without this the log read "Error fetching
+            # ac_infinity data:" and nothing after the colon.
+            raise UpdateFailed(
+                f"refresh failed (budget {REFRESH_TIMEOUT_SECONDS} s): {type(e).__name__}: {e!r}"
+            ) from e
 
     @property
     def ac_infinity(self) -> ACInfinityService:

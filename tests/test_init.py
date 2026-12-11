@@ -25,6 +25,7 @@ from custom_components.ac_infinity.const import (
     EntityConfigValue,
     ControllerPropertyKey
 )
+from custom_components.ac_infinity import core
 from custom_components.ac_infinity.core import ACInfinityService
 from tests import HOST, CONFIG_ENTRY_DATA
 from tests.data_models import DEVICE_ID, AI_DEVICE_ID, CONTROLLER_PROPERTIES_DATA
@@ -121,6 +122,46 @@ class TestInit:
         )
         with pytest.raises(UpdateFailed):
             await coordinator._async_update_data()
+
+    async def test_update_budget_allows_a_refresh_longer_than_ten_seconds(self, mocker: MockFixture, setup):
+        """One refresh is up to 7 sequential cloud POSTs; on 2026-12-10/11 some took over 10 s in total
+        and the old 10 s budget turned each into a failed poll with every entity unavailable (2810)"""
+        (hass, config_entry) = setup
+
+        client = ACInfinityClient(HOST, EMAIL, PASSWORD)
+        ac_infinity = ACInfinityService(client)
+        mocker.patch.object(ac_infinity, "refresh", new_callable=AsyncMock)
+        budget = mocker.spy(core.async_timeout, "timeout")
+        coordinator = ACInfinityDataUpdateCoordinator(
+            hass, config_entry, ac_infinity, 10
+        )
+
+        await coordinator._async_update_data()
+
+        budget.assert_called_once_with(30)
+
+    @pytest.mark.parametrize(
+        "error, expected",
+        [
+            (asyncio.TimeoutError(), "TimeoutError: TimeoutError()"),
+            (ValueError("bad payload"), "ValueError: ValueError('bad payload')"),
+        ],
+    )
+    async def test_update_failed_names_what_went_wrong(self, mocker: MockFixture, setup, error, expected):
+        """UpdateFailed used to carry no text, so the log read 'Error fetching ac_infinity data:' and nothing else"""
+        (hass, config_entry) = setup
+
+        client = ACInfinityClient(HOST, EMAIL, PASSWORD)
+        ac_infinity = ACInfinityService(client)
+        mocker.patch.object(ac_infinity, "refresh", side_effect=error)
+        coordinator = ACInfinityDataUpdateCoordinator(
+            hass, config_entry, ac_infinity, 10
+        )
+
+        with pytest.raises(UpdateFailed) as raised:
+            await coordinator._async_update_data()
+
+        assert expected in str(raised.value)
 
     async def test_update_keeps_previous_data_while_a_write_holds_the_lock(self, mocker: MockFixture, setup):
         """A poll during a control write returns the last data instead of waiting on the write's retry loop"""
