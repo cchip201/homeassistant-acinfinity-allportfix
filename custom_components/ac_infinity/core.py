@@ -39,6 +39,21 @@ ACINFINITY_API_ERROR = "Retry limit exceeded contacting the AC Infinity API.  Th
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _with_via_device_id(device_info: DeviceInfo, via_device_id: str) -> DeviceInfo:
+    """Copy a device info with via_device_id set, without unpacking the DeviceInfo.
+
+    Home Assistant made DeviceInfo a dataclass; calling keys() on it (which `**device_info` does) is
+    deprecated and stops working in Home Assistant 2027.12.0, and as_dict() is the replacement it names.
+    Home Assistant versions before the dataclass return a plain dict, which has no as_dict().
+    """
+    if hasattr(device_info, "as_dict"):
+        fields = device_info.as_dict()
+    else:
+        fields = dict(device_info)
+    return DeviceInfo(**{**fields, "via_device_id": via_device_id})
+
+
 ALL_DEVICE_PORT = 0
 """Port index of the synthetic "ALL" group; writing to it drives every port on the controller at once."""
 
@@ -1169,7 +1184,7 @@ class ACInfinitySensorEntity(ACInfinityEntity):
         if device_info is not self._sensor.controller.device_info:
             via_device_id = self._resolve_via_device_id(self._sensor.controller.identifier)
             if via_device_id is not None:
-                device_info = DeviceInfo(**{**device_info, "via_device_id": via_device_id})
+                device_info = _with_via_device_id(device_info, via_device_id)
         return device_info
 
     @property
@@ -1212,7 +1227,7 @@ class ACInfinityDeviceEntity(ACInfinityEntity):
         device_info = self._device.device_info
         via_device_id = self._resolve_via_device_id(self._device.controller.identifier)
         if via_device_id is not None:
-            device_info = DeviceInfo(**{**device_info, "via_device_id": via_device_id})
+            device_info = _with_via_device_id(device_info, via_device_id)
         return device_info
 
     @property

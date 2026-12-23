@@ -8,6 +8,7 @@ import aiohttp
 import pytest
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.const import UnitOfTemperature
+from homeassistant.helpers.device_registry import DeviceInfo
 from pytest_mock import MockFixture
 
 from custom_components.ac_infinity.client import (
@@ -1545,6 +1546,71 @@ class TestACInfinity:
 
         assert device_info.get("via_device_id") == "controller-device-id"
         assert device_info.get("identifiers") == sensor.device_info.get("identifiers")
+
+    @pytest.mark.skipif(
+        not hasattr(DeviceInfo, "as_dict"), reason="DeviceInfo has no as_dict() on this Home Assistant version"
+    )
+    async def test_device_entity_device_info_does_not_unpack_the_device_info(
+        self, setup, mocker: MockFixture, caplog: pytest.LogCaptureFixture
+    ):
+        """Unpacking a DeviceInfo (`**device_info`) calls keys(), deprecated since Home Assistant 2026.12 and
+        removed in 2027.12.0; the port entity copies it through as_dict() instead, and leaves the shared one alone."""
+        from custom_components.ac_infinity.core import ACInfinityDeviceEntity
+        from custom_components.ac_infinity.const import DevicePropertyKey
+
+        test_objects: ACTestObjects = setup
+        controller = ACInfinityController(CONTROLLER_PROPERTIES)
+        device = get_device(controller, 1)
+        shared_before = device.device_info.as_dict()
+
+        entity = ACInfinityDeviceEntity(
+            test_objects.coordinator,
+            device,
+            lambda entry, device_id, entity_config_key: True,
+            lambda e, d: True,
+            None,
+            DevicePropertyKey.SPEAK,
+            "sensor",
+        )
+        mocker.patch.object(entity, "_resolve_via_device_id", return_value="controller-device-id")
+
+        with caplog.at_level(logging.WARNING):
+            device_info = entity.device_info
+
+        assert device_info.as_dict() == {**shared_before, "via_device_id": "controller-device-id"}
+        assert device.device_info.as_dict() == shared_before
+        assert [m for m in _warnings(caplog) if "device infos are dataclasses" in m] == []
+
+    @pytest.mark.skipif(
+        not hasattr(DeviceInfo, "as_dict"), reason="DeviceInfo has no as_dict() on this Home Assistant version"
+    )
+    async def test_sensor_entity_device_info_does_not_unpack_the_device_info(
+        self, setup, mocker: MockFixture, caplog: pytest.LogCaptureFixture
+    ):
+        """Same as the port entity: a sensor-port entity copies its DeviceInfo through as_dict(), not keys()."""
+        from custom_components.ac_infinity.core import ACInfinitySensorEntity
+
+        test_objects: ACTestObjects = setup
+        controller = ACInfinityController(AI_CONTROLLER_PROPERTIES)
+        sensor = next(s for s in controller.sensors if s.device_info is not controller.device_info)
+        shared_before = sensor.device_info.as_dict()
+
+        entity = ACInfinitySensorEntity(
+            test_objects.coordinator,
+            sensor,
+            lambda entry, device_id, entity_config_key: True,
+            lambda e, s: True,
+            "sensor_key",
+            "sensor",
+        )
+        mocker.patch.object(entity, "_resolve_via_device_id", return_value="controller-device-id")
+
+        with caplog.at_level(logging.WARNING):
+            device_info = entity.device_info
+
+        assert device_info.as_dict() == {**shared_before, "via_device_id": "controller-device-id"}
+        assert sensor.device_info.as_dict() == shared_before
+        assert [m for m in _warnings(caplog) if "device infos are dataclasses" in m] == []
 
 
 REJECTED_WRITE_BODY = {"msg": "unit-test", "code": 100001, "data": None}
